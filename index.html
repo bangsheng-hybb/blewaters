@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>CTF BLE 50 协议发送器</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1020;--card:#151b2e;--line:#26304a;--text:#eef3ff;--muted:#9ca8c7;--ok:#34c759;--warn:#ffcc00;--blue:#0a84ff}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at top,#1f2a4a,#0b1020 55%);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:18px}.wrap{max-width:980px;margin:auto}.card{background:rgba(21,27,46,.92);border:1px solid var(--line);border-radius:18px;padding:16px;margin:14px 0;box-shadow:0 12px 40px rgba(0,0,0,.25)}h1{font-size:22px;margin:0 0 8px}h2{font-size:16px;margin:0 0 12px;color:#cbd6ff}.muted{color:var(--muted);font-size:13px;line-height:1.6}.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:720px){.row{grid-template-columns:1fr}}label{display:block;font-size:13px;color:#cbd6ff;margin:10px 0 6px}input,textarea,button{width:100%;border-radius:12px;border:1px solid var(--line);background:#0e1425;color:var(--text);padding:11px;font:inherit}textarea{min-height:82px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;resize:vertical}button{background:linear-gradient(135deg,#0a84ff,#5856d6);border:0;font-weight:700;cursor:pointer;margin-top:10px}button.secondary{background:#202945}.pill{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:6px 10px;color:var(--muted);font-size:12px}.ok{color:var(--ok);border-color:rgba(52,199,89,.5)}pre{white-space:pre-wrap;word-break:break-all;background:#080d19;border:1px solid var(--line);border-radius:14px;padding:12px;min-height:160px;max-height:360px;overflow:auto;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}@media(max-width:720px){.grid3{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>CTF BLE 50 协议发送器</h1>
+    <div class="muted">用于授权离线 demo：连接小程序同款 BLE 服务，发送抓包里的 50 帧。不要把 FEFE09 那套 HTML 协议和本工具混用。</div>
+    <p><span id="state" class="pill">未连接</span></p>
+  </div>
+
+  <div class="card">
+    <h2>1. 连接</h2>
+    <div class="row">
+      <div><label>通知服务 UUID</label><input id="notifyService" value="0000ffe0-0000-1000-8000-00805f9b34fb"></div>
+      <div><label>通知特征 UUID</label><input id="notifyChar" value="0000ffe4-0000-1000-8000-00805f9b34fb"></div>
+      <div><label>写入服务 UUID</label><input id="writeService" value="0000ffe5-0000-1000-8000-00805f9b34fb"></div>
+      <div><label>写入特征 UUID</label><input id="writeChar" value="0000ffe9-0000-1000-8000-00805f9b34fb"></div>
+    </div>
+    <button onclick="connectBle()">选择并连接设备</button>
+  </div>
+
+  <div class="card">
+    <h2>2. 发送抓包帧</h2>
+    <label>cmd06 / xfcmd，启动或预扣消费</label>
+    <textarea id="cmd06">5006109F395F492D8F9F3589222C8DB8359A9CAB</textarea>
+    <button onclick="sendFrom('cmd06')">发送 cmd06</button>
+    <label>cmd07 / rsncmd，确认消费。必须和本次 cmd06/设备随机数匹配；旧包可能被拒绝。</label>
+    <textarea id="cmd07">5007089F395F494D60425746</textarea>
+    <button onclick="sendFrom('cmd07')">发送 cmd07</button>
+    <label>cmd08 / 结束消费，可选</label>
+    <textarea id="cmd08"></textarea>
+    <button class="secondary" onclick="sendFrom('cmd08')">发送 cmd08</button>
+  </div>
+
+  <div class="card">
+    <h2>3. 帧工具</h2>
+    <div class="grid3">
+      <button class="secondary" onclick="parseInput('cmd06')">解析 cmd06</button>
+      <button class="secondary" onclick="parseInput('cmd07')">解析 cmd07</button>
+      <button class="secondary" onclick="clearLog()">清空日志</button>
+    </div>
+    <label>从 cmd + 明文构造 50 帧</label>
+    <div class="row">
+      <input id="buildCmd" value="06" placeholder="cmd，例如 06">
+      <input id="buildPlain" value="0004E1DF010200000BB8000019001C32" placeholder="plain hex">
+    </div>
+    <button class="secondary" onclick="buildFrameUi()">构造并填入 cmd06</button>
+  </div>
+
+  <div class="card">
+    <h2>日志</h2>
+    <pre id="log"></pre>
+  </div>
+</div>
+<script>
+const KEY = [0x9F,0x35,0x7E,0x6A,0x2C,0x8D];
+let device, server, notifyCharacteristic, writeCharacteristic;
+function $(id){ return document.getElementById(id); }
+function log(text){ $('log').textContent += '[' + new Date().toLocaleTimeString() + '] ' + text + '\n'; $('log').scrollTop = $('log').scrollHeight; }
+function clearLog(){ $('log').textContent = ''; }
+function setState(text, ok){ $('state').textContent = text; $('state').className = 'pill' + (ok ? ' ok' : ''); }
+function norm(hex){ return String(hex || '').replace(/[^0-9a-fA-F]/g,'').toUpperCase(); }
+function uuid(value){ value = String(value || '').trim().toLowerCase(); return value.length === 4 ? '0000' + value + '-0000-1000-8000-00805f9b34fb' : value; }
+function hexToBytes(hex){ hex = norm(hex); const out = new Uint8Array(hex.length / 2); for(let i=0;i<out.length;i++) out[i] = parseInt(hex.substr(i*2,2),16); return out; }
+function bytesToHex(buffer){ return Array.from(new Uint8Array(buffer)).map(b => b.toString(16).padStart(2,'0')).join('').toUpperCase(); }
+function xorCheck(hex){ hex = norm(hex); let value = 0; for(let i=0;i<hex.length;i+=2) value ^= parseInt(hex.substr(i,2),16); return value.toString(16).padStart(2,'0').toUpperCase(); }
+function enc(plain){ const data = hexToBytes(plain); return Array.from(data).map((b,i)=>((b + KEY[i % KEY.length]) & 255).toString(16).padStart(2,'0')).join('').toUpperCase(); }
+function dec(cipher){ const data = hexToBytes(cipher); return Array.from(data).map((b,i)=>((b - KEY[i % KEY.length] + 256) & 255).toString(16).padStart(2,'0')).join('').toUpperCase(); }
+function parseFrame(frame){ frame = norm(frame); if(!frame.startsWith('50') || frame.length < 8) throw new Error('不是 50 帧'); const cmd = frame.substr(2,2); const len = parseInt(frame.substr(4,2),16); const encData = frame.substr(6, len * 2); const plain = dec(encData); const check = frame.substr(6 + len * 2, 2); const calc = xorCheck(cmd + frame.substr(4,2) + plain); return {raw: frame.substr(0,8+len*2), cmd, expectResp: (parseInt(cmd,16)+128).toString(16).toUpperCase(), len, encData, plain, check, calc, valid: check === calc}; }
+function buildFrame(cmdHex, plain){ cmdHex = norm(cmdHex).slice(-2).padStart(2,'0'); plain = norm(plain); const len = (plain.length / 2).toString(16).padStart(2,'0').toUpperCase(); const check = xorCheck(cmdHex + len + plain); return '50' + cmdHex + len + enc(plain) + check; }
+async function getServiceByUuidOrFallback(wantedUuid, predicate, label){ const wanted = uuid(wantedUuid); try{ const service = await server.getPrimaryService(wanted); const chars = await service.getCharacteristics(); log(label + '服务 ' + service.uuid + ' 特征: ' + chars.map(formatChar).join(', ')); if(chars.some(predicate)) return service; }catch(e){ log('指定' + label + '服务不可用，枚举兜底: ' + wanted); } const services = await server.getPrimaryServices(); for(const service of services){ const chars = await service.getCharacteristics(); log('枚举 ' + service.uuid + ' 特征: ' + chars.map(formatChar).join(', ')); if(chars.some(predicate)) return service; } throw new Error('没找到' + label + '服务'); }
+function formatChar(c){ return c.uuid + '[' + Object.entries(c.properties).filter(([,v])=>v).map(([k])=>k).join('|') + ']'; }
+async function findChar(service, wantedUuid, predicate, label){ const wanted = uuid(wantedUuid); try{ const c = await service.getCharacteristic(wanted); if(predicate(c)) return c; log(label + '特征属性不匹配，自动探测'); }catch(e){ log('指定' + label + '特征不存在，自动探测'); } const chars = await service.getCharacteristics(); const found = chars.find(predicate); if(!found) throw new Error('没找到' + label + '特征'); log('自动选择' + label + '特征 ' + found.uuid); return found; }
+async function connectBle(){ try{ setState('选择设备'); const optionalServices = [uuid($('notifyService').value), uuid($('writeService').value), uuid('ffe0'), uuid('ffe5'), uuid('fff0')]; device = await navigator.bluetooth.requestDevice({acceptAllDevices:true, optionalServices}); device.addEventListener('gattserverdisconnected',()=>setState('已断开')); server = await device.gatt.connect(); const ns = await getServiceByUuidOrFallback($('notifyService').value, c => c.properties.notify || c.properties.indicate, '通知'); notifyCharacteristic = await findChar(ns, $('notifyChar').value, c => c.properties.notify || c.properties.indicate, '通知'); const ws = await getServiceByUuidOrFallback($('writeService').value, c => c.properties.write || c.properties.writeWithoutResponse, '写入'); writeCharacteristic = await findChar(ws, $('writeChar').value, c => c.properties.write || c.properties.writeWithoutResponse, '写入'); await notifyCharacteristic.startNotifications(); notifyCharacteristic.addEventListener('characteristicvaluechanged', e => { const hex = bytesToHex(e.target.value.buffer); log('BLE< ' + hex); try{ if(hex.startsWith('50')) log('解析< ' + JSON.stringify(parseFrame(hex))); }catch(_){} }); setState('已连接 ' + (device.name || device.id), true); }catch(e){ setState('连接失败'); log('ERR ' + e.message); } }
+async function writePacket(hex){ if(!writeCharacteristic) throw new Error('未连接'); hex = norm(hex); log('BLE> ' + hex); await writeCharacteristic.writeValue(hexToBytes(hex)); }
+async function sendFrom(id){ try{ const hex = norm($(id).value); if(!hex) throw new Error(id + ' 为空'); const info = parseFrame(hex); log('发送前解析 ' + JSON.stringify(info)); if(!info.valid) throw new Error('校验不通过，不发送'); await writePacket(hex); }catch(e){ log('ERR ' + e.message); } }
+function parseInput(id){ try{ log(id + ' ' + JSON.stringify(parseFrame($(id).value), null, 2)); }catch(e){ log('ERR ' + e.message); } }
+function buildFrameUi(){ try{ const frame = buildFrame($('buildCmd').value, $('buildPlain').value); $('cmd06').value = frame; log('构造结果 ' + frame); log(JSON.stringify(parseFrame(frame), null, 2)); }catch(e){ log('ERR ' + e.message); } }
+</script>
+</body>
+</html>
